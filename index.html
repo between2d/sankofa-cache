@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Volta e Pega</title>
+  <style>
+    html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+    #wrap { position:fixed; inset:0; }
+
+    /* camera */
+    video {
+      position:absolute; inset:0;
+      width:100%; height:100%;
+      object-fit: cover;
+      filter: contrast(1.05) saturate(0.9);
+      transform: scaleX(-1); /* espelho opcional, tira se quiser */
+    }
+
+    /* overlay */
+    canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+
+    /* UI */
+    #ui { position:absolute; left:0; right:0; bottom:0; padding:14px; display:flex; gap:10px; align-items:center; justify-content:space-between; }
+    .btn {
+      background: rgba(0,0,0,0.65);
+      color:#fff; border:1px solid rgba(255,255,255,0.18);
+      padding:12px 14px; border-radius:14px;
+      font-weight:600; letter-spacing:0.2px;
+      backdrop-filter: blur(6px);
+    }
+    #hint { color: rgba(255,255,255,0.85); font-size:13px; max-width:70%; line-height:1.25; }
+    #top {
+      position:absolute; left:0; right:0; top:0;
+      padding:16px;
+      display:flex; justify-content:space-between; align-items:flex-start;
+      pointer-events:none;
+    }
+    #title {
+      pointer-events:none;
+      color:#fff;
+      text-shadow: 0 2px 20px rgba(0,0,0,0.8);
+      font-weight:800;
+      font-size:18px;
+      letter-spacing:0.3px;
+    }
+    #subtitle {
+      margin-top:6px;
+      color: rgba(255,255,255,0.85);
+      font-weight:500;
+      font-size:13px;
+      max-width:78vw;
+    }
+    #flash {
+      position:absolute; inset:0;
+      background:#fff;
+      opacity:0;
+      pointer-events:none;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="fx"></canvas>
+
+    <div id="top">
+      <div>
+        <div id="title">VOLTA E PEGA</div>
+        <div id="subtitle">Aponta pra grade. Mexe o celular devagar. Escuta.</div>
+      </div>
+    </div>
+
+    <div id="flash"></div>
+
+    <div id="ui">
+      <button id="start" class="btn">Ativar câmera</button>
+      <div id="hint">Se pedir permissão de movimento, aceita. Isso dá o “fantasma”.</div>
+      <button id="mute" class="btn">Som</button>
+    </div>
+  </div>
+
+<script>
+  const video = document.getElementById('cam');
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  const startBtn = document.getElementById('start');
+  const muteBtn = document.getElementById('mute');
+  const flash = document.getElementById('flash');
+
+  // Áudio ambiente (troca por um arquivo teu depois)
+  const audio = new Audio();
+  audio.loop = true;
+  audio.src = "ambient.mp3"; // coloca um arquivo com esse nome na mesma pasta (ou comenta tudo de áudio)
+  audio.volume = 0.75;
+
+  let W=0, H=0;
+  function resize(){
+    W = canvas.width = window.innerWidth * devicePixelRatio;
+    H = canvas.height = window.innerHeight * devicePixelRatio;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Movimento: valores suavizados
+  let ox=0, oy=0, tx=0, ty=0;
+
+  function lerp(a,b,t){ return a + (b-a)*t; }
+
+  async function requestMotionPermissionIfNeeded(){
+    // iOS exige gesto + permissão
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+      const res = await DeviceOrientationEvent.requestPermission();
+      if (res !== "granted") throw new Error("Permissão de movimento negada");
+    }
+  }
+
+  function startMotion(){
+    window.addEventListener('deviceorientation', (e) => {
+      // beta: frente-trás, gamma: esquerda-direita
+      const g = (e.gamma || 0); // -90..90
+      const b = (e.beta || 0);  // -180..180
+      tx = Math.max(-1, Math.min(1, g / 30));
+      ty = Math.max(-1, Math.min(1, b / 45));
+    }, { passive:true });
+  }
+
+  async function startCamera(){
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+  }
+
+  function glitchPass(intensity=1){
+    // scanlines
+    ctx.globalAlpha = 0.08 * intensity;
+    ctx.fillStyle = "#000";
+    for (let y=0; y<H; y += 6*devicePixelRatio){
+      ctx.fillRect(0, y, W, 1*devicePixelRatio);
+    }
+    ctx.globalAlpha = 1;
+
+    // slices
+    const slices = Math.floor(10 * intensity);
+    for (let i=0; i<slices; i++){
+      const sy = Math.random() * H;
+      const sh = (10 + Math.random()*35) * devicePixelRatio;
+      const dx = (Math.random() - 0.5) * 30 * devicePixelRatio * intensity;
+      ctx.drawImage(canvas, 0, sy, W, sh, dx, sy, W, sh);
+    }
+  }
+
+  function draw(){
+    requestAnimationFrame(draw);
+
+    // suaviza o movimento
+    ox = lerp(ox, tx, 0.08);
+    oy = lerp(oy, ty, 0.08);
+
+    ctx.clearRect(0,0,W,H);
+
+    // camada "fantasma" da grade (texto + formas)
+    const cx = W/2 + ox * 40 * devicePixelRatio;
+    const cy = H/2 + oy * 30 * devicePixelRatio;
+
+    // brilho suave
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // “marca d’água” tipográfica
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.font = `${16*devicePixelRatio}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.fillText("nunca é tarde", 0, -26*devicePixelRatio);
+    ctx.fillText("volta e pega", 0, -4*devicePixelRatio);
+
+    // “sem registro” piscando
+    const t = performance.now() * 0.001;
+    const blink = (Math.sin(t*3) + 1) * 0.5;
+    ctx.globalAlpha = 0.25 + blink*0.35;
+    ctx.font = `${28*devicePixelRatio}px system-ui`;
+    ctx.fillText("SEM REGISTRO", 0, 34*devicePixelRatio);
+
+    // retícula tipo cerca
+    ctx.globalAlpha = 0.22;
+    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+    ctx.lineWidth = 1*devicePixelRatio;
+    const step = 26*devicePixelRatio;
+    for (let x=-W; x<=W; x+=step){
+      ctx.beginPath();
+      ctx.moveTo(x, -H);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    for (let y=-H; y<=H; y+=step){
+      ctx.beginPath();
+      ctx.moveTo(-W, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // glitch ocasional (memória falhando)
+    const pulse = (Math.sin(t*2.2) + 1) * 0.5;
+    if (pulse > 0.86) glitchPass(1.1);
+
+    // flash raro tipo câmera antiga
+    if (Math.random() < 0.002) {
+      flash.style.opacity = 0.18;
+      setTimeout(()=> flash.style.opacity = 0, 80);
+    }
+  }
+  draw();
+
+  startBtn.addEventListener('click', async () => {
+    try {
+      await startCamera();
+      await requestMotionPermissionIfNeeded();
+      startMotion();
+
+      // tenta tocar áudio só depois do clique (política do mobile)
+      try { await audio.play(); muteBtn.textContent = "Som: ON"; } catch { muteBtn.textContent = "Som: OFF"; }
+
+      startBtn.textContent = "Rodando";
+      startBtn.disabled = true;
+    } catch (err) {
+      alert("Deu ruim: " + err.message + "\nDica: precisa estar em HTTPS (GitHub Pages resolve).");
+      console.error(err);
+    }
+  });
+
+  muteBtn.addEventListener('click', async () => {
+    if (audio.paused) {
+      try { await audio.play(); muteBtn.textContent = "Som: ON"; } catch { muteBtn.textContent = "Som: OFF"; }
+    } else {
+      audio.pause();
+      muteBtn.textContent = "Som: OFF";
+    }
+  });
+</script>
+</body>
+</html>
